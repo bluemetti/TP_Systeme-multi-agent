@@ -1,11 +1,17 @@
+"""Modélise des négociations multi-agents et compare leurs résultats."""
+
 import math
 from dataclasses import dataclass
 from enum import Enum, auto
 from itertools import combinations
 from typing import Optional
 
+import matplotlib.pyplot as plt
+import numpy as np
+
 
 def _validate_price(name, value):
+    """Vérifie qu'un prix est numérique, fini et positif ou nul."""
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or (not isinstance(value, int) and not math.isfinite(value))
             or value < 0):
@@ -13,19 +19,23 @@ def _validate_price(name, value):
 
 
 def _validate_positive_integer(name, value):
+    """Vérifie qu'une valeur est un entier strictement positif."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a positive integer")
 
 
 def _validate_finite_number(name, value):
+    """Vérifie qu'une valeur est numérique et finie."""
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or (not isinstance(value, int) and not math.isfinite(value))):
         raise ValueError(f"{name} must be a finite number")
 
 
-#---======================
-# DATA
+# ---======================
+# DONNÉES
 class Performative(Enum):
+    """Actes de communication utilisés par les protocoles."""
+
     PROPOSE = auto()
     ACCEPT = auto()
     QUIT = auto()
@@ -37,9 +47,10 @@ class Performative(Enum):
 
 
 class Service:
-    """Plane or train ticket put on sale by a seller."""
+    """Billet d'avion ou de train proposé à la vente."""
 
     def __init__(self, service_id, origin, destination, date, airline, min_price):
+        """Enregistre les caractéristiques du service et son prix plancher."""
         _validate_price("min_price", min_price)
         self.service_id = service_id
         self.origin = origin
@@ -49,12 +60,13 @@ class Service:
         self.min_price = min_price
 
 
-#---======================
+# ---======================
 # COMMUNICATION
 class Communication:
-    """Message exchanged between two agents (speech act)."""
+    """Message échangé entre deux agents au cours d'une négociation."""
 
     def __init__(self, sender, receiver, performative, content, round_number):
+        """Enregistre l'émetteur, le destinataire, l'acte et le contenu."""
         self.sender = sender
         self.receiver = receiver
         self.performative = performative
@@ -62,17 +74,19 @@ class Communication:
         self.round_number = round_number
 
     def __repr__(self):
+        """Formate le message pour faciliter sa lecture dans les journaux."""
         c = f"{self.content:.2f}" if self.content is not None else "-"
         return (f"[{self.round_number}] {self.sender} -> {self.receiver}: "
                 f"{self.performative.name} {c}")
 
 
-#---======================
-# INDIVIDUAL REASONING
+# ---======================
+# RAISONNEMENT INDIVIDUEL
 class ZeuthenStrategy:
-    """Zeuthen strategy: the agent with the smaller risk concedes."""
+    """Stratégie de Zeuthen : l'agent au risque le plus faible concède."""
 
     def __init__(self, price_step=5.0, max_step=None):
+        """Configure le pas de concession et sa limite relative facultative."""
         _validate_price("price_step", price_step)
         if price_step == 0:
             raise ValueError("price_step must be greater than zero")
@@ -88,19 +102,33 @@ class ZeuthenStrategy:
 
     @staticmethod
     def risk(utility, own_deal, other_deal):
+        """Calcule le risque de refuser l'offre de l'autre agent."""
         u_own = utility(own_deal)
-        if u_own == 0:
+        if u_own <= 0:
             return 1.0
         return (u_own - utility(other_deal)) / u_own
 
     def should_concede(self, my_utility, opp_utility, my_deal, opp_deal):
+        """Détermine si l'agent doit concéder selon les risques comparés."""
         return (self.risk(my_utility, my_deal, opp_deal)
                 <= self.risk(opp_utility, opp_deal, my_deal))
 
     def concede(self, my_utility, opp_utility, my_deal, opp_deal, direction):
+        """Calcule une nouvelle offre en respectant les limites définies."""
+        max_allowed_delta = (abs(my_deal) * self.max_step
+                             if self.max_step is not None else float("inf"))
         candidate = my_deal
+
         while True:
-            candidate += direction * self.price_step
+            next_candidate = candidate + direction * self.price_step
+            if abs(next_candidate - my_deal) > max_allowed_delta:
+                # La limite de concession est atteinte : applique le plafond.
+                new_deal = my_deal + direction * max_allowed_delta
+                if my_utility(new_deal) <= 0:
+                    new_deal = candidate
+                break
+
+            candidate = next_candidate
             if my_utility(candidate) <= 0:
                 new_deal = candidate - direction * self.price_step
                 break
@@ -112,18 +140,16 @@ class ZeuthenStrategy:
                 new_deal = candidate
                 break
 
-        if self.max_step is not None:
-            limit = abs(my_deal) * self.max_step
-            new_deal = max(min(new_deal, my_deal + limit), my_deal - limit)
         return new_deal
 
 
 class Agent:
-    """Shared behavior of buyers and sellers."""
+    """Comportement commun aux acheteurs et aux vendeurs."""
 
     direction = 0
 
     def __init__(self, agent_id, strategy, max_proposals=6):
+        """Initialise l'agent, sa stratégie et ses historiques d'offres."""
         _validate_positive_integer("max_proposals", max_proposals)
         self.agent_id = agent_id
         self.strategy = strategy
@@ -135,23 +161,29 @@ class Agent:
 
     @property
     def start(self):
+        """Renvoie le prix de départ défini par la classe spécialisée."""
         raise NotImplementedError
 
     def utility(self, price):
+        """Renvoie l'utilité de l'agent pour le prix donné."""
         raise NotImplementedError
 
     def can_accept(self, price):
+        """Indique si l'agent peut accepter le prix donné."""
         raise NotImplementedError
 
     def deadline_passed(self, round_number):
+        """Indique si l'échéance propre à l'agent est dépassée."""
         return False
 
     def first_proposal(self, receiver):
+        """Enregistre et envoie l'offre initiale."""
         self.own_offers.append(self.start)
         return Communication(self.agent_id, receiver,
                              Performative.PROPOSE, self.start, 0)
 
     def respond(self, msg, round_number):
+        """Répond à une offre par une acceptation, un retrait ou une contre-offre."""
         if msg.performative != Performative.PROPOSE:
             raise ValueError("respond expects a PROPOSE message")
         _validate_price("offer", msg.content)
@@ -186,13 +218,14 @@ class Agent:
 
 
 class BuyerAgent(Agent):
-    """Buyer agent, represents the person p_i."""
+    """Agent acheteur représentant une personne."""
 
     direction = +1
 
     def __init__(self, agent_id, strategy, max_budget, initial_offer,
                  purchase_deadline=None, preferred_airlines=None,
                  refused_airlines=None, max_proposals=6):
+        """Configure le budget, l'offre initiale, les délais et préférences."""
         super().__init__(agent_id, strategy, max_proposals)
         _validate_price("max_budget", max_budget)
         _validate_price("initial_offer", initial_offer)
@@ -213,31 +246,47 @@ class BuyerAgent(Agent):
 
     @property
     def start(self):
+        """Renvoie l'offre initiale de l'acheteur."""
         return self.initial_offer
 
     def utility(self, price):
+        """Calcule le surplus de l'acheteur, sans valeur négative."""
         return max(0.0, self.max_budget - price)
 
     def can_accept(self, price):
+        """Vérifie que le prix ne dépasse pas le budget."""
         return price <= self.max_budget
 
     def deadline_passed(self, round_number):
+        """Vérifie si la date limite d'achat est dépassée."""
         return (self.purchase_deadline is not None
                 and round_number > self.purchase_deadline)
 
     def accepts_service(self, service):
+        """Vérifie que l'acheteur n'a pas refusé la compagnie du service."""
         return service.airline not in self.refused_airlines
 
     def prefers(self, service):
+        """Indique si la compagnie du service figure parmi les préférées."""
         return service.airline in self.preferred_airlines
+
+    def private_couplage_gain(self, service, discounted_price, list_price):
+        """Évalue l'intérêt d'un couplage sans divulguer le budget maximal."""
+        if not self.accepts_service(service) or discounted_price > self.max_budget:
+            return 0.0
+        # Le gain combine l'économie réalisée et un éventuel bonus de préférence.
+        base_gain = max(0.0, list_price - discounted_price)
+        preference_bonus = 5.0 if self.prefers(service) else 0.0
+        return base_gain + preference_bonus
 
 
 class CoalitionBuyerAgent(Agent):
-    """Buyer representing members purchasing identical services together."""
+    """Acheteur représentant des membres qui achètent le même service."""
 
     direction = +1
 
     def __init__(self, agent_id, members, strategy, max_proposals=6):
+        """Crée la coalition et calcule ses contraintes communes."""
         members = tuple(members)
         if len(members) < 2:
             raise ValueError("a buyer coalition must contain at least two members")
@@ -248,30 +297,40 @@ class CoalitionBuyerAgent(Agent):
 
     @property
     def start(self):
+        """Renvoie l'offre initiale la plus prudente des membres."""
         return self.initial_offer
 
     def utility(self, price):
+        """Calcule l'utilité moyenne par membre pour le prix proposé."""
         if price > self.max_budget:
             return 0.0
-        return sum(member.max_budget - price for member in self.members)
+        return sum(member.max_budget - price for member in self.members) / len(self.members)
 
     def can_accept(self, price):
+        """Vérifie le prix par rapport au budget du membre le plus contraint."""
         return price <= self.max_budget
 
     def deadline_passed(self, round_number):
+        """Vérifie si au moins un membre a dépassé son échéance."""
         return any(member.deadline_passed(round_number) for member in self.members)
 
     def accepts_service(self, service):
+        """Vérifie que chaque membre accepte le service."""
         return all(member.accepts_service(service) for member in self.members)
+
+    def prefers(self, service):
+        """Indique si au moins un membre préfère le service."""
+        return any(member.prefers(service) for member in self.members)
 
 
 class SellerAgent(Agent):
-    """Seller agent, represents the company or user selling the service."""
+    """Agent vendeur représentant l'entreprise ou la personne qui vend."""
 
     direction = -1
 
     def __init__(self, agent_id, strategy, service, list_price, max_proposals=6,
                  quantity=1):
+        """Configure le service, le tarif affiché et la quantité disponible."""
         super().__init__(agent_id, strategy, max_proposals)
         _validate_price("list_price", list_price)
         if list_price < service.min_price:
@@ -283,21 +342,25 @@ class SellerAgent(Agent):
 
     @property
     def start(self):
+        """Renvoie le tarif affiché par le vendeur."""
         return self.list_price
 
     def utility(self, price):
+        """Calcule le gain total du vendeur pour la quantité vendue."""
         return self.quantity * max(0.0, price - self.service.min_price)
 
     def can_accept(self, price):
+        """Vérifie que le prix respecte le minimum fixé par le vendeur."""
         return price >= self.service.min_price
 
 
-#---======================
-# INTERACTION
+# ---======================
+# PROTOCOLES D'INTERACTION
 class Interaction:
-    """Monotonic Concession Protocol between a buyer and a seller."""
+    """Protocole de concessions monotones entre un acheteur et un vendeur."""
 
     def __init__(self, buyer, seller, max_rounds=50):
+        """Prépare la négociation et relie les fonctions d'utilité adverses."""
         _validate_positive_integer("max_rounds", max_rounds)
         self.buyer = buyer
         self.seller = seller
@@ -309,6 +372,7 @@ class Interaction:
         seller.opponent_utility = buyer.utility
 
     def _finish(self, price):
+        """Enregistre le prix convenu et clôt la négociation."""
         self.final_price = price
         self.buyer.agreed_price = price
         self.seller.agreed_price = price
@@ -316,6 +380,7 @@ class Interaction:
         return self.outcome
 
     def run(self):
+        """Exécute les échanges jusqu'à un accord, un retrait ou une impasse."""
         if not self.buyer.accepts_service(self.seller.service):
             self.outcome = "rejected"
             return self.outcome
@@ -324,6 +389,7 @@ class Interaction:
         self.history.append(msg)
 
         for round_number in range(1, self.max_rounds + 1):
+            # Cette valeur sert à détecter une négociation qui ne progresse plus.
             previous_seller_offer = (
                 self.seller.own_offers[-1]
                 if self.seller.own_offers else self.seller.start)
@@ -355,9 +421,10 @@ class Interaction:
 
 
 class RubinsteinInteraction:
-    """Closed-form Rubinstein bargaining with the buyer as first proposer."""
+    """Négociation de Rubinstein en forme fermée, initiée par l'acheteur."""
 
     def __init__(self, buyer, seller, buyer_discount=0.9, seller_discount=0.9):
+        """Valide les facteurs d'actualisation et initialise l'historique."""
         for name, value in (
                 ("buyer_discount", buyer_discount),
                 ("seller_discount", seller_discount)):
@@ -373,6 +440,7 @@ class RubinsteinInteraction:
         self.final_price = None
 
     def run(self):
+        """Calcule le prix d'équilibre et enregistre l'accord correspondant."""
         if not self.buyer.accepts_service(self.seller.service):
             self.outcome = "rejected"
             return self.outcome
@@ -383,6 +451,7 @@ class RubinsteinInteraction:
             self.outcome = "no_deal"
             return self.outcome
 
+        # Le surplus est réparti selon les facteurs d'actualisation des parties.
         surplus = maximum - minimum
         seller_share = (
             self.seller_discount * (1 - self.buyer_discount) * surplus
@@ -405,9 +474,10 @@ class RubinsteinInteraction:
 
 
 class ContractNetInteraction:
-    """Buyer-led call for proposals, bid selection, and award."""
+    """Appel d'offres piloté par l'acheteur, suivi du choix et de l'attribution."""
 
     def __init__(self, buyer, sellers):
+        """Initialise l'acheteur, les vendeurs participants et le résultat."""
         self.buyer = buyer
         self.sellers = list(sellers)
         if len({seller.agent_id for seller in self.sellers}) != len(self.sellers):
@@ -418,6 +488,7 @@ class ContractNetInteraction:
         self.winner = None
 
     def run(self):
+        """Collecte les offres, sélectionne la meilleure et attribue le contrat."""
         bids = []
         for position, seller in enumerate(self.sellers):
             self.history.append(Communication(
@@ -441,6 +512,7 @@ class ContractNetInteraction:
             self.outcome = "no_deal"
             return self.outcome
 
+        # À prix égal, la préférence de l'acheteur puis l'ordre départagent les offres.
         _, self.winner, winning_bid = min(
             bids,
             key=lambda item: (
@@ -469,14 +541,20 @@ class ContractNetInteraction:
         return self.outcome
 
 
+# ---======================
+# FORMATION DES COALITIONS (COUPLAGE)
 @dataclass(frozen=True)
 class Coalition:
+    """Coalition constituée et estimation de son gain mutuel."""
+
     members: tuple
     value: float
 
 
 @dataclass(frozen=True)
 class StrategyProfile:
+    """Paramètres d'une stratégie de négociation comparée."""
+
     name: str
     price_step: float
     max_step: Optional[float]
@@ -485,6 +563,8 @@ class StrategyProfile:
 
 @dataclass(frozen=True)
 class NegotiationMetrics:
+    """Indicateurs agrégés d'une série de négociations."""
+
     participants: int
     completed_participants: int
     contracts: int
@@ -493,46 +573,53 @@ class NegotiationMetrics:
 
     @property
     def completion_rate(self):
+        """Renvoie la proportion de participants ayant obtenu un contrat."""
         return self.completed_participants / self.participants
 
     @property
     def average_price_per_ticket(self):
+        """Renvoie le prix moyen par billet, ou zéro en l'absence de vente."""
         if self.completed_participants == 0:
-            return None
+            return 0.0
         return self.total_price / self.completed_participants
 
 
 @dataclass(frozen=True)
 class GroupComparison:
+    """Résultats comparés des négociations individuelles et groupées."""
+
     coalitions: tuple
     individual: NegotiationMetrics
     grouped: NegotiationMetrics
 
 
 class GreedyCouplage:
-    """Form disjoint pairs using precomputed coalition values."""
+    """Appariement glouton sans divulgation des budgets individuels."""
 
     @staticmethod
-    def form_coalitions(agent_ids, pair_values):
-        agent_ids = list(agent_ids)
+    def form_coalitions(buyers, seller, discount_rate=0.05):
+        """Forme les coalitions les plus avantageuses sans doublons."""
+        agent_ids = [b.agent_id for b in buyers]
         if len(set(agent_ids)) != len(agent_ids):
             raise ValueError("agent_ids must be unique")
 
-        agent_order = {agent_id: index for index, agent_id in enumerate(agent_ids)}
+        unit_price = discounted_unit_price(seller, discount_rate)
         candidates = []
-        for pair, value in pair_values.items():
-            if not isinstance(pair, frozenset) or len(pair) != 2:
-                raise ValueError("pair_values keys must be frozensets of two agent IDs")
-            if not pair.issubset(agent_order):
-                raise ValueError("pair_values contains an unknown agent ID")
-            _validate_finite_number("coalition value", value)
-            if value <= 0:
-                continue
 
-            first, second = sorted(agent_order[item] for item in pair)
-            candidates.append((value, first, second))
+        # Chaque paire évalue en privé son gain potentiel avec le prix remisé.
+        for i, j in combinations(range(len(buyers)), 2):
+            gain_i = buyers[i].private_couplage_gain(
+                seller.service, unit_price, seller.list_price)
+            gain_j = buyers[j].private_couplage_gain(
+                seller.service, unit_price, seller.list_price)
 
-        candidates.sort(key=lambda candidate: (-candidate[0], candidate[1], candidate[2]))
+            if gain_i > 0 and gain_j > 0:
+                # Une paire n'est admissible que si ses deux membres y gagnent.
+                pair_value = gain_i + gain_j
+                candidates.append((pair_value, i, j))
+
+        # Examine d'abord les paires au gain mutuel le plus élevé.
+        candidates.sort(key=lambda c: (-c[0], c[1], c[2]))
 
         matched = set()
         groups = []
@@ -550,6 +637,7 @@ class GreedyCouplage:
 
 
 def discounted_unit_price(seller, discount_rate=0.05):
+    """Applique une remise au tarif affiché sans franchir le prix plancher."""
     _validate_finite_number("discount_rate", discount_rate)
     if not 0 <= discount_rate <= 1:
         raise ValueError("discount_rate must be between 0 and 1")
@@ -559,252 +647,218 @@ def discounted_unit_price(seller, discount_rate=0.05):
     )
 
 
-def coalition_discount_value(members, seller, discount_rate=0.05):
-    """Return the group's savings against list price, or zero if infeasible."""
-    unit_price = discounted_unit_price(seller, discount_rate)
-    if len(members) < 2:
-        return 0.0
-
-    if any(not buyer.accepts_service(seller.service)
-           or buyer.max_budget < unit_price for buyer in members):
-        return 0.0
-
-    return len(members) * (seller.list_price - unit_price)
-
-
-def build_buyer_pair_values(buyers, seller, discount_rate=0.05):
-    if len({buyer.agent_id for buyer in buyers}) != len(buyers):
-        raise ValueError("buyer agent IDs must be unique")
-
-    return {
-        frozenset((first.agent_id, second.agent_id)):
-            coalition_discount_value((first, second), seller, discount_rate)
-        for first, second in combinations(buyers, 2)
-    }
-
-
-#---======================
-# TEST
-def run_case(label, price_step, max_step, max_proposals, verbose=False):
-    flight = Service("S1", "SSA", "LYS", "2026-12-10", "AirX", min_price=450)
-    buyer = BuyerAgent(
-        "buyer", ZeuthenStrategy(price_step, max_step),
-        max_budget=600, initial_offer=350, max_proposals=max_proposals)
-    seller = SellerAgent(
-        "seller", ZeuthenStrategy(price_step), flight,
-        list_price=800, max_proposals=max_proposals)
-
-    negotiation = Interaction(buyer, seller)
-    negotiation.run()
-
-    price = (f"{negotiation.final_price:.2f}"
-             if negotiation.final_price is not None else "-")
-    print(f"{label}: {negotiation.outcome}, price={price}, "
-          f"proposals buyer/seller={len(buyer.own_offers)}/{len(seller.own_offers)}")
-    if verbose:
-        for m in negotiation.history:
-            print("   ", m)
-
-
-def run_protocol_comparison():
-    service = Service("S3", "SSA", "LYS", "2026-12-10", "AirX", 450)
-    print("Interaction-protocol comparison (same buyer reservation values):")
-
-    monotonic_buyer = BuyerAgent(
-        "buyer-mcp", ZeuthenStrategy(25), 600, 350, max_proposals=12)
-    monotonic_seller = SellerAgent(
-        "seller-mcp", ZeuthenStrategy(25), service, 500, max_proposals=12)
-    monotonic = Interaction(monotonic_buyer, monotonic_seller)
-    monotonic.run()
-
-    rubinstein_buyer = BuyerAgent(
-        "buyer-rubinstein", ZeuthenStrategy(), 600, 350)
-    rubinstein_seller = SellerAgent(
-        "seller-rubinstein", ZeuthenStrategy(), service, 500)
-    rubinstein = RubinsteinInteraction(
-        rubinstein_buyer, rubinstein_seller,
-        buyer_discount=0.9, seller_discount=0.9)
-    rubinstein.run()
-
-    contract_buyer = BuyerAgent(
-        "buyer-cnp", ZeuthenStrategy(), 600, 350,
-        preferred_airlines=["AirB"])
-    contract_sellers = [
-        SellerAgent(
-            "seller-air-a", ZeuthenStrategy(),
-            Service("S4", "SSA", "LYS", "2026-12-10", "AirA", 450), 520),
-        SellerAgent(
-            "seller-air-b", ZeuthenStrategy(),
-            Service("S5", "SSA", "LYS", "2026-12-10", "AirB", 460), 500),
+# ---======================
+# EXPÉRIENCES ET INDICATEURS
+def create_heterogeneous_buyers(profile):
+    """Crée des acheteurs aux budgets et préférences variés."""
+    return [
+        BuyerAgent("B1", ZeuthenStrategy(profile.price_step, profile.max_step),
+                   max_budget=540, initial_offer=350, preferred_airlines=["AirX"],
+                   max_proposals=profile.max_proposals),
+        BuyerAgent("B2", ZeuthenStrategy(profile.price_step, profile.max_step),
+                   max_budget=495, initial_offer=340,
+                   max_proposals=profile.max_proposals),
+        BuyerAgent("B3", ZeuthenStrategy(profile.price_step, profile.max_step),
+                   max_budget=600, initial_offer=380, refused_airlines=["AirX"],
+                   max_proposals=profile.max_proposals),
+        BuyerAgent("B4", ZeuthenStrategy(profile.price_step, profile.max_step),
+                   max_budget=515, initial_offer=360,
+                   max_proposals=profile.max_proposals),
+        BuyerAgent("B5", ZeuthenStrategy(profile.price_step, profile.max_step),
+                   max_budget=505, initial_offer=350,
+                   max_proposals=profile.max_proposals),
     ]
-    contract_net = ContractNetInteraction(contract_buyer, contract_sellers)
-    contract_net.run()
-
-    results = (
-        ("Monotonic concession + Zeuthen", monotonic, monotonic_buyer,
-         monotonic_seller),
-        ("Rubinstein (delta=0.9 each)", rubinstein, rubinstein_buyer,
-         rubinstein_seller),
-        ("Contract Net (lowest eligible bid)", contract_net, contract_buyer,
-         contract_net.winner),
-    )
-    for label, negotiation, buyer, seller in results:
-        if negotiation.final_price is None:
-            print(f"   {label}: {negotiation.outcome}")
-            continue
-        print(
-            f"   {label}: price=EUR {negotiation.final_price:.2f}, "
-            f"buyer gain=EUR {buyer.utility(negotiation.final_price):.2f}, "
-            f"seller gain=EUR {seller.utility(negotiation.final_price):.2f}"
-        )
 
 
-def run_group_comparison(profile, discount_rate=0.05):
-    buyers = [
-        BuyerAgent(
-            f"buyer-{index}",
-            ZeuthenStrategy(profile.price_step, profile.max_step),
-            600, 350, max_proposals=profile.max_proposals)
-        for index in range(1, 5)
-    ]
-    service = Service("S2", "SSA", "LYS", "2026-12-10", "AirX", 450)
+def run_group_comparison(profile, discount_rate=0.08, protocol_name="monotonic"):
+    """Compare les négociations individuelles et les négociations en coalition."""
+    buyers = create_heterogeneous_buyers(profile)
+    service = Service("S1", "SSA", "LYS", "2026-12-10", "AirX", min_price=440)
     list_seller = SellerAgent(
-        "seller", ZeuthenStrategy(profile.price_step), service, 500,
+        "Seller-AirX", ZeuthenStrategy(profile.price_step), service, list_price=520,
         max_proposals=profile.max_proposals)
-    pair_values = build_buyer_pair_values(
-        buyers, list_seller, discount_rate=discount_rate)
+
     coalitions = tuple(GreedyCouplage.form_coalitions(
-        [buyer.agent_id for buyer in buyers],
-        pair_values,
+        buyers, list_seller, discount_rate=discount_rate
     ))
+    buyers_by_id = {b.agent_id: b for b in buyers}
 
-    buyers_by_id = {buyer.agent_id: buyer for buyer in buyers}
-    individual_completed = 0
-    individual_contracts = 0
-    individual_total = 0.0
-    individual_seller_gain = 0.0
-    for buyer in buyers:
-        baseline_buyer = BuyerAgent(
-            buyer.agent_id,
-            ZeuthenStrategy(profile.price_step, profile.max_step),
-            buyer.max_budget, buyer.initial_offer,
+    # 1. Référence : négociations individuelles.
+    ind_completed, ind_contracts, ind_total, ind_seller_gain = 0, 0, 0.0, 0.0
+    for b in buyers:
+        b_clone = BuyerAgent(
+            b.agent_id, ZeuthenStrategy(profile.price_step, profile.max_step),
+            b.max_budget, b.initial_offer, refused_airlines=b.refused_airlines,
             max_proposals=profile.max_proposals)
-        baseline_seller = SellerAgent(
-            f"baseline-{buyer.agent_id}",
-            ZeuthenStrategy(profile.price_step),
-            service, 500, max_proposals=profile.max_proposals)
-        baseline = Interaction(baseline_buyer, baseline_seller)
-        if baseline.run() == "deal":
-            individual_completed += 1
-            individual_contracts += 1
-            individual_total += baseline.final_price
-            individual_seller_gain += baseline_seller.utility(baseline.final_price)
+        s_clone = SellerAgent(
+            f"ind-{b.agent_id}", ZeuthenStrategy(profile.price_step),
+            service, list_seller.list_price, max_proposals=profile.max_proposals)
 
-    grouped_completed = 0
-    grouped_contracts = 0
-    grouped_total = 0.0
-    grouped_seller_gain = 0.0
+        inter = _build_interaction(protocol_name, b_clone, s_clone)
+        if inter.run() == "deal":
+            ind_completed += 1
+            ind_contracts += 1
+            ind_total += inter.final_price
+            ind_seller_gain += s_clone.utility(inter.final_price)
+
+    # 2. Comparaison : négociations par coalitions.
+    grp_completed, grp_contracts, grp_total, grp_seller_gain = 0, 0, 0.0, 0.0
     for coalition in coalitions:
-        coalition_buyers = [buyers_by_id[agent_id] for agent_id in coalition.members]
-        quantity = len(coalition_buyers)
-        group_strategy = ZeuthenStrategy(profile.price_step, profile.max_step)
-        if quantity == 1:
-            group_buyer = BuyerAgent(
-                coalition_buyers[0].agent_id,
-                group_strategy,
-                coalition_buyers[0].max_budget,
-                coalition_buyers[0].initial_offer,
+        members = [buyers_by_id[aid] for aid in coalition.members]
+        qty = len(members)
+        strat = ZeuthenStrategy(profile.price_step, profile.max_step)
+        if qty == 1:
+            negotiator = BuyerAgent(
+                members[0].agent_id, strat, members[0].max_budget,
+                members[0].initial_offer, refused_airlines=members[0].refused_airlines,
                 max_proposals=profile.max_proposals)
         else:
-            group_buyer = CoalitionBuyerAgent(
-                f"coalition-{coalition.members}", coalition_buyers,
-                group_strategy,
+            negotiator = CoalitionBuyerAgent(
+                f"Coalition{coalition.members}", members, strat,
                 max_proposals=profile.max_proposals)
 
-        group_list_price = (
-            list_seller.list_price if quantity == 1
-            else discounted_unit_price(list_seller, discount_rate)
-        )
-        group_seller = SellerAgent(
-            f"group-{coalition.members}", ZeuthenStrategy(profile.price_step),
-            service, group_list_price, max_proposals=profile.max_proposals,
-            quantity=quantity)
-        negotiation = Interaction(group_buyer, group_seller)
-        if negotiation.run() == "deal":
-            grouped_completed += quantity
-            grouped_contracts += 1
-            grouped_total += negotiation.final_price * quantity
-            grouped_seller_gain += group_seller.utility(negotiation.final_price)
+        eff_price = (list_seller.list_price if qty == 1
+                     else discounted_unit_price(list_seller, discount_rate))
+        grp_seller = SellerAgent(
+            f"grp-{coalition.members}", ZeuthenStrategy(profile.price_step),
+            service, eff_price, max_proposals=profile.max_proposals, quantity=qty)
+
+        inter = _build_interaction(protocol_name, negotiator, grp_seller)
+        if inter.run() == "deal":
+            grp_completed += qty
+            grp_contracts += 1
+            grp_total += inter.final_price * qty
+            grp_seller_gain += grp_seller.utility(inter.final_price)
 
     return GroupComparison(
         coalitions=coalitions,
-        individual=NegotiationMetrics(
-            participants=len(buyers),
-            completed_participants=individual_completed,
-            contracts=individual_contracts,
-            total_price=individual_total,
-            seller_gain=individual_seller_gain,
-        ),
-        grouped=NegotiationMetrics(
-            participants=len(buyers),
-            completed_participants=grouped_completed,
-            contracts=grouped_contracts,
-            total_price=grouped_total,
-            seller_gain=grouped_seller_gain,
-        ),
+        individual=NegotiationMetrics(len(buyers), ind_completed, ind_contracts, ind_total, ind_seller_gain),
+        grouped=NegotiationMetrics(len(buyers), grp_completed, grp_contracts, grp_total, grp_seller_gain),
     )
 
 
-def print_group_comparison(profile, discount_rate=0.05):
-    result = run_group_comparison(profile, discount_rate)
-    print(f"{profile.name} (discount={discount_rate:.0%}, "
-          f"step={profile.price_step}, max_step={profile.max_step}, "
-          f"max_proposals={profile.max_proposals})")
-    for label, metrics in (
-            ("individual", result.individual),
-            ("grouped", result.grouped)):
-        average = metrics.average_price_per_ticket
-        average_text = f"{average:.2f}" if average is not None else "-"
-        print(
-            f"   {label}: completion={metrics.completion_rate:.0%}, "
-            f"contracts={metrics.contracts}, "
-            f"avg/ticket=EUR {average_text}, "
-            f"total=EUR {metrics.total_price:.2f}, "
-            f"seller gain=EUR {metrics.seller_gain:.2f}"
-        )
-    savings = result.individual.total_price - result.grouped.total_price
-    if (result.individual.completed_participants == result.individual.participants
-            and result.grouped.completed_participants == result.grouped.participants):
-        print(f"   savings vs individual: EUR {savings:.2f}")
-    print("   coalitions: " + ", ".join(
-        "{" + ", ".join(coalition.members) + "}"
-        for coalition in result.coalitions
-    ))
-    return result
+def _build_interaction(protocol_name, buyer, seller):
+    """Construit l'interaction correspondant au protocole demandé."""
+    if protocol_name == "monotonic":
+        return Interaction(buyer, seller)
+    elif protocol_name == "rubinstein":
+        return RubinsteinInteraction(buyer, seller, buyer_discount=0.85, seller_discount=0.90)
+    elif protocol_name == "contract_net":
+        return ContractNetInteraction(buyer, [seller])
+    raise ValueError(f"Unknown protocol: {protocol_name}")
+
+
+# ---======================
+# VISUALISATION (GRAPHIQUES)
+def generate_comparison_charts(filename="comparacao_tp1_sma.png"):
+    """Génère et enregistre les graphiques comparatifs en français."""
+    # Chaque profil modifie un paramètre de la stratégie de concession.
+    profiles = [
+        StrategyProfile("Standard\n(pas = 25)", 25, None, 12),
+        StrategyProfile("Limite de 10 %\n(12 tours)", 25, 0.10, 12),
+        StrategyProfile("Pas fin\n(pas = 5)", 5, None, 12),
+        StrategyProfile("Limite de 10 %\n(4 tours)", 25, 0.10, 4),
+        StrategyProfile("Limite court\n(5 tours)", 25, None, 5),
+    ]
+
+    # Compare les stratégies, les protocoles et plusieurs taux de remise.
+    results_by_profile = [run_group_comparison(p, discount_rate=0.08, protocol_name="monotonic") for p in profiles]
+
+    protocols = ["monotonic", "rubinstein", "contract_net"]
+    protocol_labels = ["Concession monotone\n(Zeuthen)", "Rubinstein\n(actualisation temporelle)", "Contract Net\n(appel d'offres)"]
+    results_by_proto = [run_group_comparison(profiles[0], discount_rate=0.08, protocol_name=pr) for pr in protocols]
+
+    discounts = [0.0, 0.05, 0.10, 0.15]
+    results_by_disc = [run_group_comparison(profiles[0], discount_rate=d, protocol_name="monotonic") for d in discounts]
+
+    # Prépare une figure en quatre panneaux pour comparer les résultats.
+    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+    fig.suptitle("Analyse comparative : coordination multi-agents (coalitions et protocoles)", fontsize=14, fontweight="bold")
+
+    # Graphique 1 : prix moyen individuel et prix moyen en coalition.
+    ax1 = axes[0, 0]
+    x = np.arange(len(profiles))
+    width = 0.35
+    ind_prices = [r.individual.average_price_per_ticket for r in results_by_profile]
+    grp_prices = [r.grouped.average_price_per_ticket for r in results_by_profile]
+
+    rects1 = ax1.bar(x - width/2, ind_prices, width, label="Individuel", color="#5B8FF9")
+    rects2 = ax1.bar(x + width/2, grp_prices, width, label="En coalition (remise de 8 %)", color="#5AD8A6")
+    ax1.set_title("1. Prix moyen payé par billet (EUR)")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([p.name for p in profiles], fontsize=9)
+    ax1.set_ylabel("Prix moyen (EUR)")
+    ax1.set_ylim(400, 540)
+    ax1.legend()
+    ax1.grid(axis="y", linestyle="--", alpha=0.5)
+    ax1.bar_label(rects1, fmt="%.0f", padding=2, fontsize=8)
+    ax1.bar_label(rects2, fmt="%.0f", padding=2, fontsize=8)
+
+    # Graphique 2 : proportion d'acheteurs ayant conclu un achat.
+    ax2 = axes[0, 1]
+    ind_rates = [r.individual.completion_rate * 100 for r in results_by_profile]
+    grp_rates = [r.grouped.completion_rate * 100 for r in results_by_profile]
+
+    rects3 = ax2.bar(x - width/2, ind_rates, width, label="Individuel", color="#F6BD16")
+    rects4 = ax2.bar(x + width/2, grp_rates, width, label="En coalition", color="#E8684A")
+    ax2.set_title("2. Taux de réussite des achats par stratégie (%)")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels([p.name for p in profiles], fontsize=9)
+    ax2.set_ylabel("Acheteurs servis (%)")
+    ax2.set_ylim(0, 115)
+    ax2.legend()
+    ax2.grid(axis="y", linestyle="--", alpha=0.5)
+    ax2.bar_label(rects3, fmt="%.0f%%", padding=2, fontsize=8)
+    ax2.bar_label(rects4, fmt="%.0f%%", padding=2, fontsize=8)
+
+    # Graphique 3 : comparaison des protocoles pour les coalitions.
+    ax3 = axes[1, 0]
+    x_p = np.arange(len(protocols))
+    proto_avg_price = [r.grouped.average_price_per_ticket for r in results_by_proto]
+    proto_seller_gain = [r.grouped.seller_gain for r in results_by_proto]
+
+    rects5 = ax3.bar(x_p - width/2, proto_avg_price, width, label="Prix moyen payé (EUR)", color="#6DC8EC")
+    rects6 = ax3.bar(x_p + width/2, proto_seller_gain, width, label="Gain total du vendeur (EUR)", color="#9270CA")
+    ax3.set_title("3. Effet des protocoles sur les coalitions")
+    ax3.set_xticks(x_p)
+    ax3.set_xticklabels(protocol_labels, fontsize=9)
+    ax3.set_ylabel("Montant (EUR)")
+    ax3.set_ylim(0, 560)
+    ax3.legend()
+    ax3.grid(axis="y", linestyle="--", alpha=0.5)
+    ax3.bar_label(rects5, fmt="%.0f", padding=2, fontsize=8)
+    ax3.bar_label(rects6, fmt="%.0f", padding=2, fontsize=8)
+
+    # Graphique 4 : évolution des dépenses et des gains selon la remise.
+    ax4 = axes[1, 1]
+    disc_labels = [f"{int(d*100)}%" for d in discounts]
+    tot_buyer_spent = [r.grouped.total_price for r in results_by_disc]
+    tot_seller_profit = [r.grouped.seller_gain for r in results_by_disc]
+
+    ax4.plot(disc_labels, tot_buyer_spent, marker="o", linewidth=2.5, label="Dépenses totales des acheteurs (EUR)", color="#5B8FF9")
+    ax4.plot(disc_labels, tot_seller_profit, marker="s", linewidth=2.5, label="Gain total du vendeur (EUR)", color="#E8684A")
+    ax4.set_title("4. Dépenses et gains selon la remise accordée")
+    ax4.set_xlabel("Taux de remise de la coalition")
+    ax4.set_ylabel("Montant total (EUR)")
+    ax4.legend()
+    ax4.grid(True, linestyle="--", alpha=0.5)
+    for idx, val in enumerate(tot_buyer_spent):
+        ax4.annotate(f"{val:.0f}", (disc_labels[idx], val), textcoords="offset points", xytext=(0, 6), ha="center", fontsize=8)
+    for idx, val in enumerate(tot_seller_profit):
+        ax4.annotate(f"{val:.0f}", (disc_labels[idx], val), textcoords="offset points", xytext=(0, -12), ha="center", fontsize=8)
+
+    plt.tight_layout(rect=[0, 0.03, 1, 0.95])
+    plt.savefig(filename, dpi=150)
+    print(f"\n[OK] Graphiques comparatifs enregistrés dans : {filename}")
 
 
 if __name__ == "__main__":
-    run_case("grid 25, no step limit, 6 proposals ", 25, None, 6)
-    run_case("grid 25, 10% limit,     6 proposals ", 25, 0.10, 6)
-    run_case("grid 25, 10% limit,    12 proposals ", 25, 0.10, 12)
-    run_case("grid  5, no step limit, 6 proposals ", 5, None, 6)
-    print()
-    run_case("detail (grid 25, 10% limit, 12 proposals)", 25, 0.10, 12,
-             verbose=True)
-    print()
-    run_protocol_comparison()
-    print()
-    print("Strategy comparison at a fixed 5% coalition discount:")
-    profiles = (
-        StrategyProfile("standard", 25, None, 12),
-        StrategyProfile("10%-concession-limit", 25, 0.10, 12),
-        StrategyProfile("fine-step", 5, None, 12),
-        StrategyProfile("10%-limit-four-proposals", 25, 0.10, 4),
-        StrategyProfile("five-proposal-limit", 25, None, 5),
-    )
-    for profile in profiles:
-        print_group_comparison(profile)
-    print()
-    print("Discount comparison with the same strategy:")
-    for discount_rate in (0.0, 0.05, 0.10):
-        print_group_comparison(profiles[0], discount_rate)
+    # Affiche les résultats des protocoles, puis génère le rapport graphique.
+    print("=== COMPARAISON DES PROTOCOLES ET GÉNÉRATION DES GRAPHIQUES ===")
+    for proto in ("monotonic", "rubinstein", "contract_net"):
+        res = run_group_comparison(StrategyProfile("standard", 25, None, 12), discount_rate=0.08, protocol_name=proto)
+        print(f"Protocole : {proto:<13} | Coalitions : {[c.members for c in res.coalitions]} | "
+              f"Réussite : {res.grouped.completion_rate:.0%} | Prix moyen : {res.grouped.average_price_per_ticket:.2f} EUR | "
+              f"Gain du vendeur : {res.grouped.seller_gain:.2f} EUR")
+
+    generate_comparison_charts("comparation_tp1_sma.png")
